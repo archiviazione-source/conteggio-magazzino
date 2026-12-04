@@ -51,6 +51,9 @@
   .dlg[hidden] { display: none; }
   .dlg form { background: #fff; border-radius: 12px; padding: 16px; width: 100%; max-width: 420px; box-sizing: border-box; }
   .secondario { font-size: 16px; padding: 10px; width: 100%; margin-top: 8px; border-radius: 8px; border: 1px solid #555; background: #fff; color: #333; }
+  #scNote { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+  #scNote:empty { display: none; }
+  #scNote button { flex: 1 1 45%; font-size: 18px; padding: 12px; border-radius: 8px; border: 2px solid #283a88; background: #eef2ff; color: #283a88; font-weight: 700; }
   .scad { font-size: 12px; color: #555; }
   .prezzo { font-size: 13px; font-weight: 600; color: #166534; font-variant-numeric: tabular-nums; }
   .scad.vicina { color: #b91c1c; font-weight: 700; }
@@ -120,6 +123,7 @@
     <form id="fScad">
       <h2 id="scTitolo">Scadenza</h2>
       <p id="scNome"></p>
+      <div id="scNote"></div>
       <input id="scData" inputmode="numeric" autocomplete="off" placeholder="GGMMAA (150626) o MMAA (0626)">
       <div id="scErrore" class="errore" role="alert"></div>
       <button class="primario" type="submit">Salva scadenza</button>
@@ -151,8 +155,8 @@ try {
 // miei = letture dell'utente collegato (tabella), dalla più vecchia alla più recente: quelle già nel foglio
 // (anche da altri telefoni) più quelle nuove di questo telefono
 let prodotti = {}, riferimenti = {}, coda = [], inviando = false, miei = [], caricando = false, tab = 'conteggio';
-// food = barcode dei prodotti Emporio / Food (chiedono la scadenza); ultimaScadenza[codice] = data proposta al prossimo sparo
-let food = new Set(), ultimaScadenza = {}, inAttesa = null;
+// food = barcode dei prodotti Emporio / Food (chiedono la scadenza); inAttesa = lettura che aspetta la data
+let food = new Set(), inAttesa = null;
 // prezzi[codice] = prezzo di vendita di Odoo (lst_price), dalla colonna E della scheda Prodotti
 let prezzi = {};
 const euro = n => n.toLocaleString('it-IT', { style: 'currency', currency: 'EUR' });
@@ -468,15 +472,26 @@ const dataIt = iso => iso.split('-').reverse().join('/');
 const giorniA = iso => Math.floor((new Date(iso + 'T00:00') - new Date(new Date().toDateString())) / 864e5);
 // ponytail: dataIt/giorniA/leggiScadenza verificati con node prima della pubblicazione (vedi CLAUDE.md)
 
+// Date già registrate dall'utente per questo prodotto (le sue letture, anche quelle già nel foglio), dalla più vicina
+const dateNote = codice => [...new Set(miei.filter(x => x.codice === codice && x.scadenza).map(x => x.scadenza))].sort();
+
+// Un pulsante per ogni data già registrata (stesso prodotto con più scadenze sullo scaffale) + campo per una data nuova
 function chiediScadenza(s) {
   inAttesa = s;
   $('scNome').textContent = `${riferimenti[s.codice] || ''} ${s.nome}`.trim() + (prezzo(s.codice) ? ` · ${prezzo(s.codice)}` : '');
   $('scErrore').textContent = '';
-  // stesso prodotto sparato di nuovo: si propone la data dell'ultima volta, basta Invio
-  $('scData').value = ultimaScadenza[s.codice] ? dataIt(ultimaScadenza[s.codice]) : '';
+  const note = dateNote(s.codice);
+  $('scNote').replaceChildren(...note.map(iso => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = dataIt(iso);
+    b.onclick = () => chiudiScadenza(iso);
+    return b;
+  }));
+  $('scData').value = '';
+  $('scData').placeholder = note.length ? 'Oppure una data nuova: GGMMAA o MMAA' : 'GGMMAA (150626) o MMAA (0626)';
   $('dlgScad').hidden = false;
   $('scData').focus();
-  $('scData').select();
   if (navigator.vibrate) navigator.vibrate(80);
 }
 
@@ -486,13 +501,16 @@ function chiudiScadenza(scadenza) {
   $('dlgScad').hidden = true;
   $('scData').blur();
   s.scadenza = scadenza;
-  if (scadenza) ultimaScadenza[s.codice] = scadenza;
   conferma(s);
 }
 
 $('fScad').onsubmit = e => {
   e.preventDefault();
   const testo = $('scData').value, cifre = testo.replace(/\D/g, '');
+  // campo vuoto + una sola data già registrata: Invio la riusa (contare più pezzi uguali resta veloce)
+  const note = dateNote(inAttesa.codice);
+  if (!cifre && note.length === 1) return chiudiScadenza(note[0]);
+  if (!cifre && note.length > 1) { $('scErrore').textContent = 'Tocca una delle date o scrivine una nuova'; return; }
   const iso = leggiScadenza(testo);
   if (iso) return chiudiScadenza(iso);
   // la pistola ha sparato un altro codice dentro il campo data
