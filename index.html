@@ -39,6 +39,7 @@
   #esci { background: none; border: 0; padding: 0; font: inherit; color: #1d4ed8; text-decoration: underline; cursor: pointer; }
   /* Tab Conteggio / Utenti (la seconda solo per i Super User) */
   #tabs { display: flex; gap: 8px; margin-bottom: 4px; }
+  #tabs[hidden] { display: none; } /* senza questa riga display:flex vince su hidden e gli utenti normali vedono la tab Utenti */
   #tabs button { flex: 1; font-size: 16px; padding: 10px; border-radius: 8px; border: 1px solid #283a88; background: #fff; color: #283a88; }
   #tabs button.attiva { background: #283a88; color: #fff; }
   #nuovoUtente label { display: block; margin-top: 8px; }
