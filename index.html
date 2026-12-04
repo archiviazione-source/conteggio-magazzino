@@ -46,6 +46,14 @@
   .rigenera { font-size: 14px; padding: 6px 10px; border-radius: 6px; border: 1px solid #b91c1c; background: #fff; color: #b91c1c; }
   .ruolo { font-size: 12px; color: #555; }
   #tabUtenti h2 { margin: 16px 0 4px; font-size: 20px; }
+  /* Finestra scadenza (prodotti Food) */
+  .dlg { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; padding: 16px; z-index: 11; }
+  .dlg[hidden] { display: none; }
+  .dlg form { background: #fff; border-radius: 12px; padding: 16px; width: 100%; max-width: 420px; box-sizing: border-box; }
+  .secondario { font-size: 16px; padding: 10px; width: 100%; margin-top: 8px; border-radius: 8px; border: 1px solid #555; background: #fff; color: #333; }
+  .scad { font-size: 12px; color: #555; }
+  .prezzo { font-size: 13px; font-weight: 600; color: #166534; font-variant-numeric: tabular-nums; }
+  .scad.vicina { color: #b91c1c; font-weight: 700; }
   #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); padding: 12px 18px; border-radius: 8px;
            color: #fff; font-size: 18px; opacity: 0; transition: opacity .2s; max-width: 90%; text-align: center; pointer-events: none; }
   #toast.show { opacity: 1; }
@@ -108,6 +116,16 @@
     <div id="chi"><span id="chiNome"></span> · <button id="esci" type="button">Esci</button></div>
   </main>
 
+  <div id="dlgScad" class="dlg" role="dialog" aria-modal="true" aria-labelledby="scTitolo" hidden>
+    <form id="fScad">
+      <h2 id="scTitolo">Scadenza</h2>
+      <p id="scNome"></p>
+      <input id="scData" inputmode="numeric" autocomplete="off" placeholder="GGMMAA (150626) o MMAA (0626)">
+      <div id="scErrore" class="errore" role="alert"></div>
+      <button class="primario" type="submit">Salva scadenza</button>
+      <button id="scSenza" class="secondario" type="button">Senza scadenza</button>
+    </form>
+  </div>
   <div id="toast" role="status"></div>
   <div id="overlay" role="dialog" aria-modal="true" aria-label="Foto prodotto">
     <div class="scheda"><div id="ovFoto"></div><div id="ovTesto"></div><div class="chiudi">Tocca per chiudere</div></div>
@@ -133,6 +151,12 @@ try {
 // miei = letture dell'utente collegato (tabella), dalla più vecchia alla più recente: quelle già nel foglio
 // (anche da altri telefoni) più quelle nuove di questo telefono
 let prodotti = {}, riferimenti = {}, coda = [], inviando = false, miei = [], caricando = false, tab = 'conteggio';
+// food = barcode dei prodotti Emporio / Food (chiedono la scadenza); ultimaScadenza[codice] = data proposta al prossimo sparo
+let food = new Set(), ultimaScadenza = {}, inAttesa = null;
+// prezzi[codice] = prezzo di vendita di Odoo (lst_price), dalla colonna E della scheda Prodotti
+let prezzi = {};
+const euro = n => n.toLocaleString('it-IT', { style: 'currency', currency: 'EUR' });
+const prezzo = codice => (codice in prezzi ? euro(prezzi[codice]) : '');
 
 // Body stringa = text/plain: richiesta "semplice", niente preflight CORS verso Apps Script.
 // Sessione scaduta: torna la schermata di accesso. Password iniziale non ancora cambiata: torna la schermata di cambio.
@@ -214,7 +238,7 @@ function avvia() {
   $('tabs').hidden = !superUser;
   apriTab('conteggio');
   api({ azione: 'prodotti' })
-    .then(j => { prodotti = j.prodotti; riferimenti = j.riferimenti || {}; aggiornaStato(); })
+    .then(j => { prodotti = j.prodotti; riferimenti = j.riferimenti || {}; food = new Set(j.food || []); prezzi = j.prezzi || {}; aggiornaStato(); })
     .catch(e => { if (!e.login) toast('Errore caricamento anagrafica: ' + e.message, '#b91c1c'); });
   caricaLetture();
   invia();
@@ -325,7 +349,20 @@ function aggiornaStato() {
     }
     bc.textContent = s.codice;
     tdCod.append(rif, bc);
-    tr.insertCell().textContent = nome || 'Non in anagrafica';
+    const tdNome = tr.insertCell();
+    tdNome.textContent = nome || 'Non in anagrafica';
+    if (prezzo(s.codice)) {
+      const p = document.createElement('div');
+      p.className = 'prezzo';
+      p.textContent = prezzo(s.codice);
+      tdNome.append(p);
+    }
+    if (s.scadenza) { // in rosso se scade entro 30 giorni o è già scaduto
+      const d = document.createElement('div');
+      d.className = 'scad' + (giorniA(s.scadenza) <= 30 ? ' vicina' : '');
+      d.textContent = 'Scad. ' + dataIt(s.scadenza);
+      tdNome.append(d);
+    }
     const b = document.createElement('button');
     b.className = 'cestino';
     b.textContent = '🗑';
@@ -370,7 +407,7 @@ $('aggiorna').onclick = async e => {
   try {
     const n = (await api({ azione: 'aggiornaProdotti' })).prodotti;
     const j = await api({ azione: 'prodotti' });
-    prodotti = j.prodotti; riferimenti = j.riferimenti || {};
+    prodotti = j.prodotti; riferimenti = j.riferimenti || {}; food = new Set(j.food || []); prezzi = j.prezzi || {};
     aggiornaStato();
     toast(`Prodotti aggiornati da Odoo: ${n}`);
   } catch (err) {
@@ -393,16 +430,77 @@ function registra(codice) {
     return;
   }
 
+  if (inAttesa) { toast('Prima inserisci la scadenza del prodotto precedente', '#b91c1c'); return; }
+
   const nome = prodotti[codice] || '';
-  const s = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), codice, nome, op: utente };
+  const s = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8), codice, nome, op: utente, scadenza: '' };
+  if (food.has(codice)) return chiediScadenza(s); // prodotto Food: la lettura parte dopo la data (o "Senza scadenza")
+  conferma(s);
+}
+
+function conferma(s) {
+  const nome = s.nome, codice = s.codice;
   miei.push(s);
   coda.push({ tipo: 'add', s });
   if (navigator.vibrate) navigator.vibrate(80);
-  if (nome) toast(`${nome} Aggiunto`);
+  if (nome) toast(`${nome} Aggiunto` + (prezzo(codice) ? ` · ${prezzo(codice)}` : ''));
   else toast(`Codice ${codice} non in anagrafica — Aggiunto`, '#c2410c');
   aggiornaStato();
   invia();
 }
+
+// ---- Scadenza dei prodotti Food ----
+
+// Testo scritto → 'AAAA-MM-GG' o null. Solo cifre contano (15/06/2026 = 15062026):
+// 8 cifre GGMMAAAA, 6 cifre GGMMAA, 4 cifre MMAA = ultimo giorno del mese (confezioni con solo mese e anno)
+function leggiScadenza(testo) {
+  const c = String(testo).replace(/\D/g, '');
+  let g, m, a;
+  if (c.length === 8) [g, m, a] = [+c.slice(0, 2), +c.slice(2, 4), +c.slice(4)];
+  else if (c.length === 6) [g, m, a] = [+c.slice(0, 2), +c.slice(2, 4), 2000 + +c.slice(4)];
+  else if (c.length === 4) { m = +c.slice(0, 2); a = 2000 + +c.slice(2); g = new Date(a, m, 0).getDate(); }
+  else return null;
+  const d = new Date(a, m - 1, g);
+  if (m < 1 || m > 12 || a < 2020 || a > 2099 || d.getDate() !== g || d.getMonth() !== m - 1) return null;
+  return `${a}-${String(m).padStart(2, '0')}-${String(g).padStart(2, '0')}`;
+}
+const dataIt = iso => iso.split('-').reverse().join('/');
+const giorniA = iso => Math.floor((new Date(iso + 'T00:00') - new Date(new Date().toDateString())) / 864e5);
+// ponytail: dataIt/giorniA/leggiScadenza verificati con node prima della pubblicazione (vedi CLAUDE.md)
+
+function chiediScadenza(s) {
+  inAttesa = s;
+  $('scNome').textContent = `${riferimenti[s.codice] || ''} ${s.nome}`.trim() + (prezzo(s.codice) ? ` · ${prezzo(s.codice)}` : '');
+  $('scErrore').textContent = '';
+  // stesso prodotto sparato di nuovo: si propone la data dell'ultima volta, basta Invio
+  $('scData').value = ultimaScadenza[s.codice] ? dataIt(ultimaScadenza[s.codice]) : '';
+  $('dlgScad').hidden = false;
+  $('scData').focus();
+  $('scData').select();
+  if (navigator.vibrate) navigator.vibrate(80);
+}
+
+function chiudiScadenza(scadenza) {
+  const s = inAttesa;
+  inAttesa = null;
+  $('dlgScad').hidden = true;
+  $('scData').blur();
+  s.scadenza = scadenza;
+  if (scadenza) ultimaScadenza[s.codice] = scadenza;
+  conferma(s);
+}
+
+$('fScad').onsubmit = e => {
+  e.preventDefault();
+  const testo = $('scData').value, cifre = testo.replace(/\D/g, '');
+  const iso = leggiScadenza(testo);
+  if (iso) return chiudiScadenza(iso);
+  // la pistola ha sparato un altro codice dentro il campo data
+  $('scErrore').textContent = cifre.length > 8 ? 'Hai sparato un altro codice: prima scrivi la scadenza di questo prodotto'
+    : 'Data non valida: scrivi GGMMAA (es. 150626) o MMAA (es. 0626)';
+  $('scData').value = '';
+};
+$('scSenza').onclick = () => chiudiScadenza('');
 
 // Cancella una lettura qualsiasi della tabella: se è ancora in coda basta toglierla, altrimenti si cancella dal foglio
 function elimina(s) {
@@ -429,7 +527,7 @@ function invia() {
   inviando = true;
   const x = coda[0];
   api(x.tipo === 'add'
-      ? { azione: 'aggiungi', id: x.s.id, codice: x.s.codice, nome: x.s.nome }
+      ? { azione: 'aggiungi', id: x.s.id, codice: x.s.codice, nome: x.s.nome, scadenza: x.s.scadenza || '' }
       : { azione: 'rimuovi', id: x.s.id })
     .then(() => { coda.shift(); inviando = false; aggiornaStato(); invia(); })
     // accesso o cambio password da fare: si aspetta (avvia() richiama invia); altrimenti si ritenta tra 3 s
